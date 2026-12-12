@@ -198,7 +198,7 @@ def create_app(
         return {"status": "burst_launched", "num_requests": body.num_requests}
 
     def _format_chat_prompt(messages: List[ChatMessage]) -> str:
-        return "\n".join(f"[{m.role}]: {m.content}" for m in messages) + "\n[assistant]: "
+        return engine.runner.format_chat_prompt([{"role": m.role, "content": m.content} for m in messages])
 
     @app.post("/v1/chat/completions")
     async def chat_completions(body: ChatCompletionRequest) -> Any:

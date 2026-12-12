@@ -33,11 +33,18 @@ class PyTorchPagedRunner(IModelRunner):
         self.dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
 
         self.tokenizer = AutoTokenizer.from_pretrained(profile.model_path, trust_remote_code=True)
-        self.model = AutoModelForCausalLM.from_pretrained(
-            profile.model_path,
-            torch_dtype=self.dtype,
-            trust_remote_code=True,
-        ).to(self.device)
+        try:
+            self.model = AutoModelForCausalLM.from_pretrained(
+                profile.model_path,
+                dtype=self.dtype,
+                trust_remote_code=True,
+            ).to(self.device)
+        except TypeError:
+            self.model = AutoModelForCausalLM.from_pretrained(
+                profile.model_path,
+                torch_dtype=self.dtype,
+                trust_remote_code=True,
+            ).to(self.device)
         self.model.eval()
 
         cfg = self.model.config
@@ -71,8 +78,29 @@ class PyTorchPagedRunner(IModelRunner):
         eos = self.tokenizer.eos_token_id
         return int(eos) if eos is not None else 2
 
+    def format_chat_prompt(self, messages: List[Dict[str, str]]) -> str:
+        if hasattr(self.tokenizer, "apply_chat_template") and getattr(self.tokenizer, "chat_template", None):
+            try:
+                return str(
+                    self.tokenizer.apply_chat_template(
+                        messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                        enable_thinking=False,
+                    )
+                )
+            except TypeError:
+                return str(
+                    self.tokenizer.apply_chat_template(
+                        messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
+                )
+        return super().format_chat_prompt(messages)
+
     def encode(self, text: str) -> List[int]:
-        ids = self.tokenizer.encode(text, add_special_tokens=True)
+        ids = self.tokenizer.encode(text, add_special_tokens=False)
         return [int(x) for x in ids] if ids else [self.eos_token_id]
 
     def decode_token(self, token_id: int) -> str:
@@ -100,6 +128,16 @@ class PyTorchPagedRunner(IModelRunner):
             cache.update(k[:, :, :num_computed, :].contiguous(), v[:, :, :num_computed, :].contiguous(), layer_idx)
         return cache
 
+    @staticmethod
+    def _extract_layer_kv(past_key_values: Any, layer_idx: int) -> tuple[Any, Any]:
+        """Support transformers 5.x (layers[i].keys/values), 4.x (key_cache/value_cache), and legacy tuples."""
+        if hasattr(past_key_values, "layers"):
+            layer = past_key_values.layers[layer_idx]
+            return layer.keys, layer.values
+        if hasattr(past_key_values, "key_cache") and hasattr(past_key_values, "value_cache"):
+            return past_key_values.key_cache[layer_idx], past_key_values.value_cache[layer_idx]
+        return past_key_values[layer_idx]
+
     def _scatter_new_kv(
         self,
         past_key_values: Any,
@@ -108,7 +146,7 @@ class PyTorchPagedRunner(IModelRunner):
         num_new_tokens: int,
     ) -> None:
         for layer_idx in range(self.num_layers):
-            layer_k, layer_v = past_key_values[layer_idx]
+            layer_k, layer_v = self._extract_layer_kv(past_key_values, layer_idx)
             new_k = layer_k[0, :, start_pos : start_pos + num_new_tokens, :]
             new_v = layer_v[0, :, start_pos : start_pos + num_new_tokens, :]
             for offset in range(num_new_tokens):
@@ -159,13 +197,20 @@ class PyTorchPagedRunner(IModelRunner):
         )
 
     def get_hardware_info(self) -> Dict[str, Any]:
+        from pathlib import Path
+
         torch = self.torch
         dev_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
         kv_bytes = self.gpu_kv_cache.nelement() * self.gpu_kv_cache.element_size()
+        model_display = self.profile.model_path
+        p = Path(model_display)
+        if p.exists():
+            # If pointing at a 40-char git/HF snapshot hash dir, display parent model folder name
+            model_display = p.parent.name if len(p.name) == 40 and p.parent.name else p.name
         return {
             "runner_type": self.runner_type,
             "device": dev_name,
-            "model_name": self.profile.model_path,
+            "model_name": model_display,
             "num_layers": self.num_layers,
             "num_kv_heads": self.num_kv_heads,
             "head_dim": self.head_dim,

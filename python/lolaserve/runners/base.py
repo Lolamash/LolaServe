@@ -50,6 +50,10 @@ class IModelRunner(ABC):
     def encode(self, text: str) -> List[int]:
         """Tokenizes text into integer token IDs."""
 
+    def format_chat_prompt(self, messages: List[Dict[str, str]]) -> str:
+        """Formats OpenAI-style chat messages into a prompt string."""
+        return "\n".join(f"[{m['role']}]: {m['content']}" for m in messages) + "\n[assistant]: "
+
     @abstractmethod
     def decode_token(self, token_id: int) -> str:
         """Decodes a single generated token ID into display text."""

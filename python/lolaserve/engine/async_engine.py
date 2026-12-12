@@ -55,6 +55,8 @@ class _ActiveRequestStream:
     accumulated_sim_ms: float = 0.0
     sim_ttft_ms: float = 0.0
     preemption_count: int = 0
+    generated_token_ids: List[int] = field(default_factory=list)
+    emitted_text: str = ""
 
 
 class AsyncLLMEngine:
@@ -317,7 +319,16 @@ class AsyncLLMEngine:
                         st.sim_ttft_ms = st.accumulated_sim_ms
 
                     is_done = req_id in finished_set
-                    text_piece = self.runner.decode_token(tok_id)
+                    st.generated_token_ids.append(tok_id)
+                    if self.runner.runner_type == "pytorch_paged":
+                        full_text = self.runner.decode(st.generated_token_ids)
+                        if is_done or not full_text.endswith("\ufffd"):
+                            text_piece = full_text[len(st.emitted_text) :]
+                            st.emitted_text = full_text
+                        else:
+                            text_piece = ""
+                    else:
+                        text_piece = self.runner.decode_token(tok_id)
                     telemetry: Optional[Dict[str, Any]] = None
                     if is_done:
                         decode_steps = max(1, st.generated_tokens - 1)
