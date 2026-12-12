@@ -13,7 +13,8 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
     "pydantic>=2.8.0",
-    "sqlalchemy>=2.0.30",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "greenlet>=3.0.0",
     "aiosqlite>=0.20.0",
     "httpx>=0.27.0",
     "numpy>=1.26.0",
@@ -39,6 +40,7 @@ where = ["python"]
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100
