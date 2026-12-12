@@ -221,42 +221,30 @@ ScheduleOutput Scheduler::step() {
             }
 
             // Still out of GPU blocks -> preempt the newest running sequence (LIFO).
-            std::shared_ptr<SequenceRequest> victim;
-            bool victim_already_stepped = false;
+            // Case A: Newer sequences are still waiting in `running_` -> preempt `running_.back()`.
+            // Case B: `running_` is empty, meaning `req` itself is the newest active sequence
+            //         while older sequences already stepped into `next_running` -> preempt `req`!
             if (!running_.empty()) {
-                victim = running_.back();
+                auto victim = running_.back();
                 running_.pop_back();
+                preemption_policy_->preempt(*victim, block_manager_, waiting_, swapped_, victim,
+                                            out.blocks_to_swap_out, current_step_);
+                ++out.num_preempted;
+                ++total_preemptions_;
+                allocated = block_manager_.allocate_decode_slot(*req, token_to_decode, out.cow_ops,
+                                                                current_step_);
             } else if (!next_running.empty()) {
-                victim = next_running.back();
-                next_running.pop_back();
-                victim_already_stepped = true;
-                // Remove its ScheduledSeqInfo from out.decode_seqs as well
-                if (!out.decode_seqs.empty() &&
-                    out.decode_seqs.back().request_id == victim->request_id) {
-                    out.total_batched_tokens -= out.decode_seqs.back().num_tokens_to_compute;
-                    token_budget += out.decode_seqs.back().num_tokens_to_compute;
-                    out.decode_seqs.pop_back();
-                }
+                // `req` failed allocation cleanly (no block mutated) -> preempt `req` itself.
+                preemption_policy_->preempt(*req, block_manager_, waiting_, swapped_, req,
+                                            out.blocks_to_swap_out, current_step_);
+                ++out.num_preempted;
+                ++total_preemptions_;
+                break;
             } else {
                 // Single sequence exceeds total GPU memory capacity -> gracefully abort.
                 finish_request(req, RequestState::ABORTED);
                 break;
             }
-
-            if (victim_already_stepped) {
-                // Victim already mutated its speculative decode slot this step -> use Recompute.
-                RecomputePreemptionPolicy recompute_fallback;
-                recompute_fallback.preempt(*victim, block_manager_, waiting_, swapped_, victim,
-                                           out.blocks_to_swap_out, current_step_);
-            } else {
-                preemption_policy_->preempt(*victim, block_manager_, waiting_, swapped_, victim,
-                                            out.blocks_to_swap_out, current_step_);
-            }
-            ++out.num_preempted;
-            ++total_preemptions_;
-
-            allocated = block_manager_.allocate_decode_slot(*req, token_to_decode, out.cow_ops,
-                                                            current_step_);
         }
 
         if (!allocated) {
@@ -286,7 +274,8 @@ ScheduleOutput Scheduler::step() {
            static_cast<std::int32_t>(running_.size()) < config_.max_num_seqs && token_budget > 0) {
         auto req = swapped_.front();
         const std::int32_t needed_blocks = static_cast<std::int32_t>(req->cpu_block_table.size());
-        if (!ensure_gpu_blocks(needed_blocks)) {
+        // Reserve +1 extra block headroom in case the tail block is full for the next decode slot.
+        if (!ensure_gpu_blocks(needed_blocks + 1)) {
             break;
         }
         if (!block_manager_.swap_in(*req, out.blocks_to_swap_in, current_step_)) {

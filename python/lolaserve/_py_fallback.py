@@ -421,22 +421,20 @@ class Scheduler:
                 if self._running:
                     victim = self._running.pop()
                     self._preempt(victim, out.blocks_to_swap_out, force_recompute=False)
+                    out.num_preempted += 1
+                    self._total_preemptions += 1
+                    ok = self._alloc_decode_slot(req, tok, out.cow_ops)
                 elif next_running:
-                    victim = next_running.pop()
-                    if out.decode_seqs and out.decode_seqs[-1].request_id == victim.request_id:
-                        popped = out.decode_seqs.pop()
-                        out.total_batched_tokens -= popped.num_tokens_to_compute
-                        budget += popped.num_tokens_to_compute
-                    self._preempt(victim, out.blocks_to_swap_out, force_recompute=True)
+                    self._preempt(req, out.blocks_to_swap_out, force_recompute=False)
+                    out.num_preempted += 1
+                    self._total_preemptions += 1
+                    break
                 else:
                     self._free_seq(req)
                     req.state = RequestState.ABORTED
                     self._active.pop(req.request_id, None)
                     self._finished_count += 1
                     break
-                out.num_preempted += 1
-                self._total_preemptions += 1
-                ok = self._alloc_decode_slot(req, tok, out.cow_ops)
 
             if not ok:
                 continue
