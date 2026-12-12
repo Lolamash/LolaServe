@@ -1,0 +1,50 @@
+# C++ build artifacts
+build/
+cmake-build-*/
+*.o
+*.obj
+*.so
+*.pyd
+*.dll
+*.dylib
+*.a
+*.lib
+*.exe
+compile_commands.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local databases & runtime logs
+*.db
+*.sqlite
+*.sqlite3
+logs/
+benchmark_results/*.json
+
+# Downloaded LLM weights / HF cache
+models/
+.cache/
+*.safetensors
+*.bin
+*.gguf
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

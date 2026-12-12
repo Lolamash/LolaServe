@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LolaServe — 大模型分页 KV-Cache 与连续批处理推理引擎透视台</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #121933;
+      --panel-2: #182142;
+      --border: #26325d;
+      --text: #e6ecff;
+      --muted: #8f9dc9;
+      --blue: #38bdf8;
+      --indigo: #6366f1;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --free: #1e2747;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top right, #162147 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 28px;
+      background: rgba(18, 25, 51, 0.9);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, var(--blue), var(--indigo));
+      display: grid; place-items: center; font-weight: 800; font-size: 18px; color: #fff;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+    }
+    .brand h1 { font-size: 19px; font-weight: 700; letter-spacing: 0.3px; }
+    .brand p { font-size: 12px; color: var(--muted); }
+    .badges { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .badge {
+      font-size: 12px; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    }
+    .badge.cpp { border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; background: rgba(16, 185, 129, 0.12); }
+    .badge.py { border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; background: rgba(245, 158, 11, 0.12); }
+    .badge.live { border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
+
+    .tabs {
+      display: flex; gap: 8px; padding: 14px 28px 0; border-bottom: 1px solid var(--border);
+      background: rgba(11, 16, 32, 0.65);
+    }
+    .tab-btn {
+      padding: 10px 18px; border: none; background: transparent; color: var(--muted);
+      font-size: 14px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent;
+      transition: all 0.2s;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: var(--blue); border-bottom-color: var(--blue); }
+
+    main { max-width: 1420px; margin: 0 auto; padding: 22px 28px 44px; }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px; margin-bottom: 18px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+      margin-bottom: 18px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; padding: 14px 18px;
+    }
+    label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    select, input[type="number"], input[type="text"], textarea {
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none;
+    }
+    select:focus, input:focus, textarea:focus { border-color: var(--blue); }
+    .btn {
+      padding: 8px 15px; border-radius: 8px; border: 1px solid transparent;
+      font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.15s;
+    }
+    .btn-primary { background: linear-gradient(135deg, var(--blue), var(--indigo)); color: #fff; }
+    .btn-primary:hover { filter: brightness(1.1); }
+    .btn-secondary { background: var(--panel-2); border-color: var(--border); color: var(--text); }
+    .btn-secondary:hover { border-color: var(--blue); }
+    .btn-emerald { background: rgba(16, 185, 129, 0.2); border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; }
+    .btn-emerald:hover { background: rgba(16, 185, 129, 0.3); }
+
+    .two-col { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; }
+    @media (max-width: 1024px) { .two-col { grid-template-columns: 1fr; } }
+
+    .section-title {
+      font-size: 15px; font-weight: 700; margin-bottom: 12px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+
+    .block-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+      gap: 6px; margin-top: 8px;
+    }
+    .blk {
+      height: 34px; border-radius: 6px; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; font-size: 10px; font-weight: 600;
+      border: 1px solid rgba(255,255,255,0.06); transition: transform 0.15s, background 0.2s;
+      cursor: default; user-select: none;
+    }
+    .blk:hover { transform: scale(1.12); z-index: 2; border-color: #fff; }
+    .blk.s0 { background: var(--free); color: #64748b; }
+    .blk.s1 { background: rgba(56, 189, 248, 0.28); border-color: var(--blue); color: #e0f2fe; }
+    .blk.s2 { background: rgba(16, 185, 129, 0.35); border-color: var(--green); color: #d1fae5; }
+    .blk.s3 { background: rgba(245, 158, 11, 0.28); border-color: var(--amber); color: #fef3c7; }
+
+    .chart-box { width: 100%; height: 260px; }
+    .chart-box svg { width: 100%; height: 100%; }
+
+    .chat-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px; min-height: 220px; max-height: 340px; overflow-y: auto;
+      font-size: 14px; white-space: pre-wrap; margin-bottom: 12px;
+    }
+    .telemetry-pill {
+      display: inline-block; font-size: 12px; padding: 3px 9px; border-radius: 6px;
+      background: var(--panel-2); border: 1px solid var(--border); margin: 2px 6px 2px 0;
+    }
+    .telemetry-pill.hit { border-color: var(--green); color: #6ee7b7; background: rgba(16, 185, 129, 0.12); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    tr:hover td { background: rgba(56, 189, 248, 0.05); }
+
+    .bench-charts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 18px 0; }
+    @media (max-width: 980px) { .bench-charts { grid-template-columns: 1fr; } }
+    .highlight-banner {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 16px;
+    }
+    .highlight-item {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(99, 102, 241, 0.12));
+      border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 12px; padding: 14px 16px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">L</div>
+      <div>
+        <h1>LolaServe 推理引擎透视台</h1>
+        <p>Paged KV-Cache 内存池 · RadixTree 前缀缓存 · Continuous Batching 连续批处理</p>
+      </div>
+    </div>
+    <div class="badges">
+      <span id="badge-core" class="badge py">Core: loading...</span>
+      <span id="badge-device" class="badge">Runner: loading...</span>
+      <span id="badge-ws" class="badge live">● WS 连接中</span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab-btn active" onclick="switchTab('monitor', this)">1. 引擎实时透视大盘</button>
+    <button class="tab-btn" onclick="switchTab('playground', this)">2. 流式对话 & 前缀缓存实测</button>
+    <button class="tab-btn" onclick="switchTab('benchmark', this)">3. 一键对照压测实验室</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: LIVE MONITOR -->
+    <section id="tab-monitor" class="tab-panel active">
+      <div class="controls">
+        <label>调度策略
+          <select id="cfg-policy">
+            <option value="continuous_fcfs">Continuous Batching (FCFS)</option>
+            <option value="continuous_sjf">Continuous Batching (SJF)</option>
+            <option value="static">Static Batching (Baseline)</option>
+          </select>
+        </label>
+        <label>抢占策略
+          <select id="cfg-preempt">
+            <option value="recompute">Recompute (重计算)</option>
+            <option value="swap">Swap (GPU↔CPU换出)</option>
+          </select>
+        </label>
+        <label>
+          <input type="checkbox" id="cfg-prefix" checked /> 开启 RadixPrefixCache
+        </label>
+        <label>GPU 物理块数
+          <input type="number" id="cfg-blocks" value="96" min="16" max="256" style="width:76px" />
+        </label>
+        <button class="btn btn-secondary" onclick="applyConfig()">应用配置并重置池</button>
+        <button class="btn btn-emerald" onclick="triggerBurst()">⚡ 发起 8 路共享前缀并发脉冲</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label">当前推理步数 (Step)</div>
+          <div class="kpi-val" id="kpi-step">0</div>
+          <div class="kpi-sub" id="kpi-lat">单步耗时: 0 ms</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">请求队列 (Run / Wait / Swap)</div>
+          <div class="kpi-val" id="kpi-queues">0 / 0 / 0</div>
+          <div class="kpi-sub" id="kpi-done">已完成请求: 0 · 抢占: 0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">GPU 物理块利用率</div>
+          <div class="kpi-val" id="kpi-util" style="color:var(--blue)">0%</div>
+          <div class="kpi-sub" id="kpi-blk-detail">活跃 0 / 缓存 0 / 总计 96</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Radix 前缀缓存命中率</div>
+          <div class="kpi-val" id="kpi-hit" style="color:var(--green)">0%</div>
+          <div class="kpi-sub" id="kpi-cached-blks">Radix 树驻留物理块: 0</div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="section-title">
+            <span>Paged KV-Cache GPU 物理块实时热力图</span>
+            <div class="legend">
+              <span><i class="dot" style="background:var(--free);border:1px solid #475569"></i>空闲 (Free)</span>
+              <span><i class="dot" style="background:var(--blue)"></i>独享 (ref=1)</span>
+              <span><i class="dot" style="background:var(--green)"></i>多请求共享 (ref&gt;1)</span>
+              <span><i class="dot" style="background:var(--amber)"></i>Radix热缓存 (可淘汰)</span>
+            </div>
+          </div>
+          <div id="block-grid" class="block-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">
+            <span>实时吞吐与块利用率走势</span>
+            <span style="font-size:12px;color:var(--muted)">蓝线: GPU利用率% · 绿线: 并发Running数</span>
+          </div>
+          <div id="live-chart" class="chart-box"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: STREAMING CHAT & PREFIX CACHE PLAYGROUND -->
+    <section id="tab-playground" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="section-title">OpenAI 兼容流式推理 & Prefix Cache 命中验证</div>
+          <div style="margin-bottom:10px">
+            <label style="display:block;margin-bottom:5px">共享 System Prompt（多轮/多请求保持一致即可命中 Radix 物理块）：</label>
+            <textarea id="chat-sys" rows="4" style="width:100%">你是一个资深 AI Infra 系统工程师，熟悉 vLLM 的 PagedAttention 分页内存管理机制、SGLang 的 RadixAttention 基数树前缀缓存复用算法、Continuous Batching 连续批处理调度器以及 C++17 与 Python pybind11 混合高性能服务架构。请用简洁专业的中文回答用户问题。</textarea>
+          </div>
+          <div style="margin-bottom:10px">
+            <label style="display:block;margin-bottom:5px">用户提问 (User Prompt)：</label>
+            <input id="chat-user" type="text" style="width:100%" value="请简述 PagedAttention 是如何把显存碎片降到 4% 以下的？" />
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <label>最大生成 Tokens
+              <input id="chat-max" type="number" value="32" min="4" max="256" style="width:76px" />
+            </label>
+            <button class="btn btn-primary" onclick="sendChat(false)">发送单次流式请求</button>
+            <button class="btn btn-emerald" onclick="runPrefixCompare()">⚡ 连续发两问（对比冷启动 vs 缓存命中 TTFT）</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">流式输出与实时遥测 (SSE)</div>
+          <div id="chat-output" class="chat-box">等待发起推理请求...</div>
+          <div id="chat-telemetry"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <div class="section-title">
+          <span>数据库持久化推理请求明细 (SQLite: inference_requests)</span>
+          <button class="btn btn-secondary" onclick="loadRecentRequests()">刷新记录</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Request UID</th>
+              <th>Prompt Tokens</th>
+              <th>命中前缀 Tokens</th>
+              <th>生成 Tokens</th>
+              <th>TTFT (ms)</th>
+              <th>TPOT (ms)</th>
+              <th>总耗时 (ms)</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody id="recent-req-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: BENCHMARK COMPARISON LAB -->
+    <section id="tab-benchmark" class="tab-panel">
+      <div class="controls">
+        <label>并发请求总数 <input id="bm-reqs" type="number" value="24" min="6" max="100" style="width:72px" /></label>
+        <label>共享前缀 Tokens <input id="bm-prefix" type="number" value="96" min="16" max="256" style="width:76px" /></label>
+        <label>GPU 物理块数 <input id="bm-blocks" type="number" value="96" min="32" max="256" style="width:76px" /></label>
+        <label>最大并发槽 (max_num_seqs) <input id="bm-seqs" type="number" value="8" min="2" max="32" style="width:68px" /></label>
+        <button id="bm-run-btn" class="btn btn-primary" onclick="runBenchmarks()">🚀 运行三组对照实验（自动入库）</button>
+      </div>
+
+      <div id="bm-summary" class="highlight-banner" style="display:none">
+        <div class="highlight-item">
+          <div class="kpi-label">吞吐量加速比 (Continuous+Radix vs Static)</div>
+          <div class="kpi-val" id="bm-speedup" style="color:var(--blue)">-</div>
+        </div>
+        <div class="highlight-item">
+          <div class="kpi-label">平均首字延迟 TTFT 降幅</div>
+          <div class="kpi-val" id="bm-ttft-drop" style="color:var(--green)">-</div>
+        </div>
+        <div class="highlight-item">
+          <div class="kpi-label">RadixPrefixCache 综合前缀命中率</div>
+          <div class="kpi-val" id="bm-hit-rate" style="color:var(--amber)">-</div>
+        </div>
+      </div>
+
+      <div class="bench-charts">
+        <div class="card">
+          <div class="section-title">系统吞吐量对比 (Tokens/s，越高越好)</div>
+          <div id="chart-tps" class="chart-box" style="height:220px"></div>
+        </div>
+        <div class="card">
+          <div class="section-title">平均首字延迟 TTFT 对比 (ms，越低越好)</div>
+          <div id="chart-ttft" class="chart-box" style="height:220px"></div>
+        </div>
+        <div class="card">
+          <div class="section-title">总迭代步数对比 (Steps，越少越好)</div>
+          <div id="chart-steps" class="chart-box" style="height:220px"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">
+          <span>对照实验汇总表（可直接整理进论文 2.3 节 · 持久化于 SQLite: benchmark_runs）</span>
+          <button class="btn btn-secondary" onclick="loadBenchmarkHistory()">刷新历史实验</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>实验组名称</th>
+              <th>调度策略</th>
+              <th>前缀缓存</th>
+              <th>吞吐量 (tok/s)</th>
+              <th>平均 TTFT (ms)</th>
+              <th>P99 TPOT (ms)</th>
+              <th>峰值块利用率</th>
+              <th>前缀命中率</th>
+              <th>总步数</th>
+            </tr>
+          </thead>
+          <tbody id="bm-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function switchTab(name, btn) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      btn.classList.add('active');
+      if (name === 'playground') loadRecentRequests();
+      if (name === 'benchmark') loadBenchmarkHistory();
+    }
+
+    function renderStatus(data) {
+      const coreBadge = document.getElementById('badge-core');
+      const isCpp = data.core_backend === 'cpp17_pybind11';
+      coreBadge.textContent = isCpp ? 'Core: C++17 (pybind11)' : 'Core: Python Preview';
+      coreBadge.className = 'badge ' + (isCpp ? 'cpp' : 'py');
+
+      const hw = data.hardware || {};
+      document.getElementById('badge-device').textContent = 'Runner: ' + (hw.device || hw.runner_type || '-');
+
+      const m = data.metrics;
+      document.getElementById('kpi-step').textContent = m.step_id;
+      document.getElementById('kpi-lat').textContent = `单步耗时: ${m.last_step_latency_ms} ms`;
+      document.getElementById('kpi-queues').textContent = `${m.running_reqs} / ${m.waiting_reqs} / ${m.swapped_reqs}`;
+      document.getElementById('kpi-done').textContent = `已完成请求: ${m.finished_reqs} · 抢占: ${m.total_preemptions}`;
+      document.getElementById('kpi-util').textContent = `${(m.gpu_utilization * 100).toFixed(1)}%`;
+      document.getElementById('kpi-blk-detail').textContent =
+        `活跃 ${m.active_gpu_blocks} / 热缓存 ${m.cached_evictable_blocks} / 总计 ${data.config.num_gpu_blocks}`;
+      document.getElementById('kpi-hit').textContent = `${(m.prefix_cache_hit_rate * 100).toFixed(1)}%`;
+      document.getElementById('kpi-cached-blks').textContent = `Radix 树驻留物理块: ${m.cached_prefix_blocks}`;
+
+      // Render 4-color KV-Cache heatmap grid
+      const grid = document.getElementById('block-grid');
+      grid.innerHTML = data.blocks.map(b =>
+        `<div class="blk s${b.state}" title="Block #${b.id} | ref=${b.ref} | tokens=${b.toks}/${data.config.block_size}">
+           <span>${b.id}</span>
+           <span style="font-size:9px;opacity:.8">${b.ref > 0 ? 'r' + b.ref : (b.state === 3 ? 'C' : '')}</span>
+         </div>`
+      ).join('');
+
+      renderLiveLineChart(data.history || []);
+    }
+
+    function renderLiveLineChart(history) {
+      const box = document.getElementById('live-chart');
+      if (!history.length) {
+        box.innerHTML = '<div style="display:grid;place-items:center;height:100%;color:var(--muted);font-size:13px">点击上方「发起并发脉冲」即可观察实时调度曲线</div>';
+        return;
+      }
+      const w = 520, h = 230, pad = 32;
+      const maxRun = Math.max(4, ...history.map(d => d.running));
+      const xStep = history.length > 1 ? (w - pad * 2) / (history.length - 1) : 0;
+      const utilPts = history.map((d, i) => `${pad + i * xStep},${h - pad - (d.util / 100) * (h - pad * 2)}`).join(' ');
+      const runPts = history.map((d, i) => `${pad + i * xStep},${h - pad - (d.running / maxRun) * (h - pad * 2)}`).join(' ');
+      box.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}">
+          <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#26325d" />
+          <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h-pad}" stroke="#26325d" />
+          <text x="6" y="${pad+4}" fill="#8f9dc9" font-size="11">100%</text>
+          <text x="14" y="${h-pad}" fill="#8f9dc9" font-size="11">0%</text>
+          <polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${utilPts}" />
+          <polyline fill="none" stroke="#10b981" stroke-width="2.2" stroke-dasharray="5,3" points="${runPts}" />
+          <text x="${w-pad-60}" y="${h-8}" fill="#8f9dc9" font-size="11">Step ${history[history.length-1].step}</text>
+        </svg>`;
+    }
+
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(`${proto}://${location.host}/ws/metrics`);
+      ws.onopen = () => { document.getElementById('badge-ws').textContent = '● WS 实时已连接'; };
+      ws.onmessage = (ev) => renderStatus(JSON.parse(ev.data));
+      ws.onclose = () => {
+        document.getElementById('badge-ws').textContent = '○ 重连中...';
+        setTimeout(connectWS, 2000);
+      };
+    }
+
+    async function applyConfig() {
+      const payload = {
+        scheduling_policy: document.getElementById('cfg-policy').value,
+        preemption_policy: document.getElementById('cfg-preempt').value,
+        enable_prefix_cache: document.getElementById('cfg-prefix').checked,
+        num_gpu_blocks: parseInt(document.getElementById('cfg-blocks').value, 10),
+      };
+      const res = await fetch('/api/engine/reconfigure', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+      });
+      renderStatus(await res.json());
+    }
+
+    async function triggerBurst() {
+      await fetch('/api/engine/demo-burst', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ num_requests: 8, max_tokens: 28 })
+      });
+    }
+
+    async function sendChat(appendMode, customQuestion) {
+      const sys = document.getElementById('chat-sys').value;
+      const usr = customQuestion || document.getElementById('chat-user').value;
+      const maxTokens = parseInt(document.getElementById('chat-max').value, 10);
+      const outEl = document.getElementById('chat-output');
+      const telEl = document.getElementById('chat-telemetry');
+      if (!appendMode) { outEl.textContent = ''; telEl.innerHTML = ''; }
+      else { outEl.textContent += `\n\n--- 请求: ${usr} ---\n`; }
+
+      const resp = await fetch('/v1/chat/completions', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          messages: [{role: 'system', content: sys}, {role: 'user', content: usr}],
+          max_tokens: maxTokens, stream: true
+        })
+      });
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, {stream: true});
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+          const chunk = JSON.parse(line.slice(6));
+          const delta = chunk.choices?.[0]?.delta?.content || '';
+          if (delta) outEl.textContent += delta;
+          if (chunk.lolaserve_telemetry) {
+            const t = chunk.lolaserve_telemetry;
+            const hitPct = t.prompt_tokens > 0 ? ((t.cached_prefix_tokens / t.prompt_tokens) * 100).toFixed(1) : '0.0';
+            telEl.innerHTML += `
+              <div style="margin-top:6px">
+                <span class="telemetry-pill">UID: ${t.request_uid}</span>
+                <span class="telemetry-pill ${t.cached_prefix_tokens > 0 ? 'hit' : ''}">前缀命中: ${t.cached_prefix_tokens}/${t.prompt_tokens} (${hitPct}%)</span>
+                <span class="telemetry-pill">TTFT: ${t.ttft_ms} ms</span>
+                <span class="telemetry-pill">TPOT: ${t.tpot_ms} ms</span>
+              </div>`;
+          }
+        }
+      }
+      loadRecentRequests();
+    }
+
+    async function runPrefixCompare() {
+      document.getElementById('chat-output').textContent = '';
+      document.getElementById('chat-telemetry').innerHTML = '';
+      await sendChat(true, '第一问（冷启动）：PagedAttention 如何管理块表？');
+      await sendChat(true, '第二问（热缓存）：Continuous Batching 如何做抢占调度？');
+    }
+
+    async function loadRecentRequests() {
+      const res = await fetch('/api/requests/recent?limit=15');
+      const rows = await res.json();
+      document.getElementById('recent-req-body').innerHTML = rows.map(r => `
+        <tr>
+          <td>${r.request_uid}</td>
+          <td>${r.prompt_tokens}</td>
+          <td style="color:${r.cached_prefix_tokens > 0 ? '#6ee7b7' : 'inherit'}">${r.cached_prefix_tokens}</td>
+          <td>${r.generated_tokens}</td>
+          <td>${r.ttft_ms}</td>
+          <td>${r.tpot_ms}</td>
+          <td>${r.total_latency_ms}</td>
+          <td>${r.final_state}</td>
+        </tr>`).join('');
+    }
+
+    function renderBarChart(elId, items, key, unit, colors) {
+      const box = document.getElementById(elId);
+      const w = 360, h = 210, padB = 42, padT = 28, padX = 24;
+      const maxVal = Math.max(1, ...items.map(d => d[key])) * 1.15;
+      const barW = 64;
+      const gap = (w - padX * 2 - barW * items.length) / Math.max(1, items.length - 1);
+      const shortLabels = ['Static', 'Continuous', 'Cont.+Radix'];
+      const bars = items.map((d, i) => {
+        const val = d[key];
+        const bh = (val / maxVal) * (h - padB - padT);
+        const x = padX + i * (barW + gap);
+        const y = h - padB - bh;
+        return `
+          <rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="6" fill="${colors[i]}" opacity="0.88" />
+          <text x="${x + barW/2}" y="${y - 7}" text-anchor="middle" fill="#e6ecff" font-size="12" font-weight="700">${val}${unit}</text>
+          <text x="${x + barW/2}" y="${h - 16}" text-anchor="middle" fill="#8f9dc9" font-size="11">${shortLabels[i] || d.name}</text>
+        `;
+      }).join('');
+      box.innerHTML = `<svg viewBox="0 0 ${w} ${h}">
+        <line x1="12" y1="${h-padB}" x2="${w-12}" y2="${h-padB}" stroke="#26325d" />
+        ${bars}
+      </svg>`;
+    }
+
+    async function runBenchmarks() {
+      const btn = document.getElementById('bm-run-btn');
+      btn.disabled = true; btn.textContent = '压测计算中...';
+      try {
+        const res = await fetch('/api/benchmarks/run', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            num_requests: parseInt(document.getElementById('bm-reqs').value, 10),
+            shared_prefix_tokens: parseInt(document.getElementById('bm-prefix').value, 10),
+            num_gpu_blocks: parseInt(document.getElementById('bm-blocks').value, 10),
+            max_num_seqs: parseInt(document.getElementById('bm-seqs').value, 10),
+          })
+        });
+        const data = await res.json();
+        document.getElementById('bm-summary').style.display = 'grid';
+        document.getElementById('bm-speedup').textContent = data.summary.throughput_speedup_x + 'x';
+        document.getElementById('bm-ttft-drop').textContent = '-' + data.summary.ttft_reduction_pct + '%';
+        document.getElementById('bm-hit-rate').textContent = data.summary.prefix_hit_rate_pct + '%';
+
+        const cols = ['#64748b', '#38bdf8', '#10b981'];
+        renderBarChart('chart-tps', data.results, 'throughput_tok_s', '', cols);
+        renderBarChart('chart-ttft', data.results, 'avg_ttft_ms', 'ms', ['#f43f5e', '#f59e0b', '#10b981']);
+        renderBarChart('chart-steps', data.results, 'total_steps', '', ['#64748b', '#6366f1', '#10b981']);
+        loadBenchmarkHistory();
+      } finally {
+        btn.disabled = false; btn.textContent = '🚀 运行三组对照实验（自动入库）';
+      }
+    }
+
+    async function loadBenchmarkHistory() {
+      const res = await fetch('/api/benchmarks?limit=15');
+      const rows = await res.json();
+      document.getElementById('bm-table-body').innerHTML = rows.map(r => `
+        <tr>
+          <td>#${r.id}</td>
+          <td>${r.name}</td>
+          <td>${r.scheduling_policy}</td>
+          <td>${r.enable_prefix_cache ? '开启' : '关闭'}</td>
+          <td style="color:var(--blue);font-weight:700">${r.throughput_tok_s}</td>
+          <td>${r.avg_ttft_ms}</td>
+          <td>${r.p99_tpot_ms}</td>
+          <td>${r.peak_kv_utilization_pct}%</td>
+          <td style="color:#6ee7b7">${r.prefix_cache_hit_rate_pct}%</td>
+          <td>${r.total_steps}</td>
+        </tr>`).join('');
+    }
+
+    connectWS();
+  </script>
+</body>
+</html>

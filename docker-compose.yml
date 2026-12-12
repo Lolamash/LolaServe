@@ -1,0 +1,13 @@
+services:
+  lolaserve:
+    build: .
+    container_name: lolaserve-engine
+    ports:
+      - "8000:8000"
+    environment:
+      - LOLASERVE_RUNNER=simulated_roofline
+      - LOLASERVE_GPU_BLOCKS=96
+      - LOLASERVE_BLOCK_SIZE=16
+    volumes:
+      - ./lolaserve_data:/app/data
+    restart: unless-stopped
