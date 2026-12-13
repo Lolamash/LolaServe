@@ -41,26 +41,21 @@ inline const char* to_string(RequestState state) noexcept {
     return "UNKNOWN";
 }
 
-/// Validates legal state transitions matching docs/ARCHITECTURE.md Section 4.2.
+/// Validates legal state transitions matching labs/lab1_paged_kv_block_manager.md Section 1.1.
 inline bool is_valid_transition(RequestState from, RequestState to) noexcept {
-    if (from == to) {
-        return from == RequestState::RUNNING_DECODE;
-    }
-    switch (from) {
-        case RequestState::WAITING:
-            return to == RequestState::RUNNING_PREFILL || to == RequestState::ABORTED;
-        case RequestState::RUNNING_PREFILL:
-            return to == RequestState::RUNNING_DECODE || to == RequestState::WAITING ||
-                   to == RequestState::FINISHED || to == RequestState::ABORTED;
-        case RequestState::RUNNING_DECODE:
-            return to == RequestState::WAITING || to == RequestState::SWAPPED ||
-                   to == RequestState::FINISHED || to == RequestState::ABORTED;
-        case RequestState::SWAPPED:
-            return to == RequestState::RUNNING_DECODE || to == RequestState::ABORTED;
-        case RequestState::FINISHED:
-        case RequestState::ABORTED:
-            return false;
-    }
+    // =========================================================================
+    // TODO(Lab 1.1): 实现 6 态请求状态机的合法转移规则
+    //
+    // 规则参考（详见 labs/lab1_paged_kv_block_manager.md §1.1）：
+    //   1. 自环 (from == to)：仅 RUNNING_DECODE 允许自环，其余状态返回 false。
+    //   2. WAITING         -> RUNNING_PREFILL | ABORTED
+    //   3. RUNNING_PREFILL -> RUNNING_DECODE | WAITING | FINISHED | ABORTED
+    //   4. RUNNING_DECODE  -> WAITING | SWAPPED | FINISHED | ABORTED
+    //   5. SWAPPED         -> RUNNING_DECODE | ABORTED
+    //   6. FINISHED / ABORTED 为终态，不可向任何状态转移。
+    // =========================================================================
+    (void)from;
+    (void)to;
     return false;
 }
 

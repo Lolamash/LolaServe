@@ -79,13 +79,12 @@ PYBIND11_MODULE(_lolaserve_core, m) {
         .def_readonly("gpu_block_table", &SequenceRequest::gpu_block_table)
         .def("total_tokens", &SequenceRequest::total_tokens);
 
-    py::class_<SchedulerConfig>(m, "SchedulerConfig")
-        .def(py::init<>())
-        .def_readwrite("max_num_seqs", &SchedulerConfig::max_num_seqs)
-        .def_readwrite("max_num_batched_tokens", &SchedulerConfig::max_num_batched_tokens)
-        .def_readwrite("enable_prefix_cache", &SchedulerConfig::enable_prefix_cache)
-        .def_readwrite("scheduling_policy", &SchedulerConfig::scheduling_policy)
-        .def_readwrite("preemption_policy", &SchedulerConfig::preemption_policy);
+    // =========================================================================
+    // TODO(Lab 4.1a): 绑定 SchedulerConfig（5 个可读写字段）
+    // 提示：使用 .def(py::init<>()) 和 .def_readwrite(...) 暴露：
+    //   max_num_seqs, max_num_batched_tokens, enable_prefix_cache,
+    //   scheduling_policy, preemption_policy
+    // =========================================================================
 
     py::class_<ScheduledSeqInfo>(m, "ScheduledSeqInfo")
         .def(py::init<>())
@@ -97,17 +96,11 @@ PYBIND11_MODULE(_lolaserve_core, m) {
         .def_readonly("input_tokens", &ScheduledSeqInfo::input_tokens)
         .def_readonly("block_table", &ScheduledSeqInfo::block_table);
 
-    py::class_<ScheduleOutput>(m, "ScheduleOutput")
-        .def(py::init<>())
-        .def_readonly("step_id", &ScheduleOutput::step_id)
-        .def_readonly("prefill_seqs", &ScheduleOutput::prefill_seqs)
-        .def_readonly("decode_seqs", &ScheduleOutput::decode_seqs)
-        .def_readonly("cow_ops", &ScheduleOutput::cow_ops)
-        .def_readonly("blocks_to_swap_out", &ScheduleOutput::blocks_to_swap_out)
-        .def_readonly("blocks_to_swap_in", &ScheduleOutput::blocks_to_swap_in)
-        .def_readonly("num_preempted", &ScheduleOutput::num_preempted)
-        .def_readonly("total_batched_tokens", &ScheduleOutput::total_batched_tokens)
-        .def("is_empty", &ScheduleOutput::is_empty);
+    // =========================================================================
+    // TODO(Lab 4.1b): 绑定 ScheduleOutput（8 个只读字段 + is_empty 方法）
+    // 提示：step_id, prefill_seqs, decode_seqs, cow_ops, blocks_to_swap_out,
+    //       blocks_to_swap_in, num_preempted, total_batched_tokens, is_empty
+    // =========================================================================
 
     py::class_<StepCommitResult>(m, "StepCommitResult")
         .def(py::init<>())
@@ -125,17 +118,14 @@ PYBIND11_MODULE(_lolaserve_core, m) {
         .def_readonly("prefix_cache_hit_rate", &SchedulerMetrics::prefix_cache_hit_rate)
         .def_readonly("cached_prefix_blocks", &SchedulerMetrics::cached_prefix_blocks);
 
-    py::class_<Scheduler>(m, "Scheduler")
-        .def(py::init<std::int32_t, std::int32_t, std::int32_t, SchedulerConfig>(),
-             py::arg("num_gpu_blocks"), py::arg("num_cpu_blocks"), py::arg("block_size"),
-             py::arg("config") = SchedulerConfig{})
-        .def("add_request", &Scheduler::add_request, py::arg("request"))
-        .def("abort_request", &Scheduler::abort_request, py::arg("request_id"))
-        .def("step", &Scheduler::step, py::call_guard<py::gil_scoped_release>())
-        .def("commit_step_outputs", &Scheduler::commit_step_outputs, py::arg("generated_tokens"),
-             py::call_guard<py::gil_scoped_release>())
-        .def("has_unfinished_requests", &Scheduler::has_unfinished_requests)
-        .def("current_step", &Scheduler::current_step)
-        .def("get_metrics", &Scheduler::get_metrics)
-        .def("get_block_states_snapshot", &Scheduler::get_block_states_snapshot);
+    // =========================================================================
+    // TODO(Lab 4.1c): 绑定核心 Scheduler 类并显式释放 Python GIL！
+    // 提示（详见 labs/lab4_pybind_and_async_engine.md §1.1 & Task 4.1）：
+    //   - 构造函数: py::init<std::int32_t, std::int32_t, std::int32_t, SchedulerConfig>()
+    //     带参数名 num_gpu_blocks, num_cpu_blocks, block_size, config=SchedulerConfig{}
+    //   - 方法: add_request, abort_request, has_unfinished_requests,
+    //           current_step, get_metrics, get_block_states_snapshot
+    //   - 关键！step 与 commit_step_outputs 必须添加：
+    //       py::call_guard<py::gil_scoped_release>()
+    // =========================================================================
 }

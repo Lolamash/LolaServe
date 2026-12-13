@@ -54,42 +54,50 @@ void BlockManager::validate_cpu_block_id(BlockId block_id) const {
 }
 
 BlockId BlockManager::allocate_gpu_block(std::uint64_t current_step) {
-    if (free_gpu_blocks_.empty()) {
-        return kInvalidBlockId;
-    }
-    const BlockId id = free_gpu_blocks_.front();
-    free_gpu_blocks_.pop_front();
-
-    PhysicalBlock& blk = gpu_blocks_[static_cast<std::size_t>(id)];
-    blk.ref_count = 1;
-    blk.is_cached = false;
-    blk.last_access_step = current_step;
-    blk.token_ids.clear();
-    return id;
+    // =========================================================================
+    // TODO(Lab 1.2): 从 free_gpu_blocks_ 队头分配一块 GPU 物理块
+    //
+    // 步骤：
+    //   1. 若 free_gpu_blocks_.empty()，返回 kInvalidBlockId。
+    //   2. 弹出队头 id（front() + pop_front()）。
+    //   3. 初始化对应 PhysicalBlock：
+    //      ref_count = 1, is_cached = false, last_access_step = current_step,
+    //      token_ids.clear()。
+    //   4. 返回 id。
+    // =========================================================================
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 1.2): implement BlockManager::allocate_gpu_block");
 }
 
 void BlockManager::incref_gpu_block(BlockId block_id, std::uint64_t current_step) {
-    validate_gpu_block_id(block_id);
-    PhysicalBlock& blk = gpu_blocks_[static_cast<std::size_t>(block_id)];
-    if (blk.ref_count == 0 && !blk.is_cached) {
-        throw std::logic_error("Cannot incref a FREE GPU block: " + std::to_string(block_id));
-    }
-    ++blk.ref_count;
-    blk.last_access_step = current_step;
+    // =========================================================================
+    // TODO(Lab 1.2): 增加 GPU 物理块引用计数（支持共享与 CACHED_EVICTABLE 复活）
+    //
+    // 步骤：
+    //   1. 调用 validate_gpu_block_id(block_id)。
+    //   2. 若 blk.ref_count == 0 && !blk.is_cached（FREE 态），抛 std::logic_error。
+    //      注意：ref_count == 0 && is_cached（CACHED_EVICTABLE）是合法的！
+    //   3. ++blk.ref_count; blk.last_access_step = current_step;
+    // =========================================================================
+    (void)block_id;
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 1.2): implement BlockManager::incref_gpu_block");
 }
 
 void BlockManager::free_gpu_block(BlockId block_id) {
-    validate_gpu_block_id(block_id);
-    PhysicalBlock& blk = gpu_blocks_[static_cast<std::size_t>(block_id)];
-    if (blk.ref_count <= 0) {
-        throw std::logic_error("Double free detected on GPU block: " + std::to_string(block_id));
-    }
-    --blk.ref_count;
-    // Return to free pool immediately only if not held warm by RadixPrefixCache.
-    if (blk.ref_count == 0 && !blk.is_cached) {
-        blk.token_ids.clear();
-        free_gpu_blocks_.push_back(block_id);
-    }
+    // =========================================================================
+    // TODO(Lab 1.2): 递减 GPU 物理块引用计数并维护“四态防泄漏不变量”
+    //
+    // 步骤：
+    //   1. 调用 validate_gpu_block_id(block_id)。
+    //   2. 若 blk.ref_count <= 0，抛出 std::logic_error（防 Double Free）。
+    //   3. --blk.ref_count。
+    //   4. 仅当 blk.ref_count == 0 && !blk.is_cached 时：
+    //      清空 blk.token_ids 并将 block_id 放回 free_gpu_blocks_ 队尾。
+    //      （若 is_cached == true，则停留在 CACHED_EVICTABLE 等待复用或淘汰！）
+    // =========================================================================
+    (void)block_id;
+    throw std::runtime_error("TODO(Lab 1.2): implement BlockManager::free_gpu_block");
 }
 
 void BlockManager::mark_block_cached(BlockId block_id, std::uint64_t current_step) {
@@ -104,89 +112,70 @@ void BlockManager::mark_block_cached(BlockId block_id, std::uint64_t current_ste
 }
 
 void BlockManager::release_cached_block(BlockId block_id) {
-    validate_gpu_block_id(block_id);
-    PhysicalBlock& blk = gpu_blocks_[static_cast<std::size_t>(block_id)];
-    if (!blk.is_cached) {
-        throw std::logic_error("GPU block is not marked cached: " + std::to_string(block_id));
-    }
-    if (blk.ref_count > 0) {
-        throw std::logic_error("Cannot evict GPU block with active ref_count > 0: " +
-                               std::to_string(block_id));
-    }
-    blk.is_cached = false;
-    blk.token_ids.clear();
-    free_gpu_blocks_.push_back(block_id);
+    // =========================================================================
+    // TODO(Lab 1.2): 淘汰一块 CACHED_EVICTABLE 物理块回空闲池（供 RadixPrefixCache 调用）
+    //
+    // 步骤：
+    //   1. 调用 validate_gpu_block_id(block_id)。
+    //   2. 强制断言：若 !blk.is_cached 或 blk.ref_count > 0，抛 std::logic_error。
+    //   3. blk.is_cached = false; blk.token_ids.clear();
+    //   4. 将 block_id 放回 free_gpu_blocks_。
+    // =========================================================================
+    (void)block_id;
+    throw std::runtime_error("TODO(Lab 1.2): implement BlockManager::release_cached_block");
 }
 
 bool BlockManager::allocate_for_prompt(SequenceRequest& req, std::uint64_t current_step) {
-    const std::int32_t total_blocks_needed =
-        SequenceRequest::blocks_needed_for(req.prompt_len(), block_size_);
-    const std::int32_t already_matched = static_cast<std::int32_t>(req.gpu_block_table.size());
-    if (already_matched >= total_blocks_needed) {
-        return true;
-    }
-
-    const std::int32_t extra_needed = total_blocks_needed - already_matched;
-    if (!can_allocate_gpu(extra_needed)) {
-        return false;
-    }
-
-    req.gpu_block_table.reserve(static_cast<std::size_t>(total_blocks_needed));
-    for (std::int32_t blk_idx = already_matched; blk_idx < total_blocks_needed; ++blk_idx) {
-        const BlockId id = allocate_gpu_block(current_step);
-        PhysicalBlock& blk = gpu_blocks_[static_cast<std::size_t>(id)];
-
-        const std::int32_t start = blk_idx * block_size_;
-        const std::int32_t end = std::min(start + block_size_, req.prompt_len());
-        blk.token_ids.assign(req.prompt_tokens.begin() + start, req.prompt_tokens.begin() + end);
-
-        req.gpu_block_table.push_back(id);
-    }
-    return true;
+    // =========================================================================
+    // TODO(Lab 1.3): 为 Prompt 事务性分配未命中前缀的剩余物理块
+    //
+    // 步骤：
+    //   1. total_blocks_needed = SequenceRequest::blocks_needed_for(req.prompt_len(), block_size_)
+    //   2. already_matched = req.gpu_block_table.size()（前缀缓存已匹配的块数）
+    //      若 already_matched >= total_blocks_needed，直接返回 true。
+    //   3. extra_needed = total_blocks_needed - already_matched
+    //      事务检查：若 !can_allocate_gpu(extra_needed)，立刻返回 false（不产生任何副作用）。
+    //   4. 循环 blk_idx = already_matched .. total_blocks_needed - 1：
+    //      - 分配新块 id = allocate_gpu_block(current_step)
+    //      - 计算切片 [start, end)，将 prompt_tokens 切片写入 blk.token_ids
+    //      - req.gpu_block_table.push_back(id)
+    //   5. 返回 true。
+    // =========================================================================
+    (void)req;
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 1.3): implement BlockManager::allocate_for_prompt");
 }
 
 bool BlockManager::allocate_decode_slot(SequenceRequest& req,
                                         TokenId token_to_store,
                                         std::vector<CopyOnWriteOp>& cow_ops,
                                         std::uint64_t current_step) {
-    // Case 1: No blocks yet, or the tail physical block is already full -> allocate new block.
-    if (req.gpu_block_table.empty() ||
-        static_cast<std::int32_t>(
-            gpu_blocks_[static_cast<std::size_t>(req.gpu_block_table.back())].token_ids.size()) >=
-            block_size_) {
-        const BlockId new_id = allocate_gpu_block(current_step);
-        if (new_id == kInvalidBlockId) {
-            return false;
-        }
-        gpu_blocks_[static_cast<std::size_t>(new_id)].token_ids.push_back(token_to_store);
-        req.gpu_block_table.push_back(new_id);
-        return true;
-    }
-
-    // Case 2: Tail block still has free slot(s).
-    const BlockId tail_id = req.gpu_block_table.back();
-    PhysicalBlock& tail_blk = gpu_blocks_[static_cast<std::size_t>(tail_id)];
-
-    // Subcase 2a: Shared or cached -> trigger Copy-on-Write before mutating!
-    if (tail_blk.ref_count > 1 || tail_blk.is_cached) {
-        const BlockId dst_id = allocate_gpu_block(current_step);
-        if (dst_id == kInvalidBlockId) {
-            return false;
-        }
-        PhysicalBlock& dst_blk = gpu_blocks_[static_cast<std::size_t>(dst_id)];
-        dst_blk.token_ids = tail_blk.token_ids;
-        dst_blk.token_ids.push_back(token_to_store);
-
-        cow_ops.push_back(CopyOnWriteOp{tail_id, dst_id});
-        req.gpu_block_table.back() = dst_id;
-        free_gpu_block(tail_id);
-        return true;
-    }
-
-    // Subcase 2b: Exclusively owned and uncached -> write in-place with zero copy.
-    tail_blk.token_ids.push_back(token_to_store);
-    tail_blk.last_access_step = current_step;
-    return true;
+    // =========================================================================
+    // TODO(Lab 1.3): 为 Decode 步进预留 1 个 Token 槽位（含 Copy-on-Write）
+    // 注意：此函数只操作物理块账本，切勿修改 req.output_tokens！
+    //
+    // 3 种情况：
+    //   Case 1：req.gpu_block_table 为空，或尾块 token_ids.size() >= block_size_（已满）
+    //     -> 调 allocate_gpu_block(current_step)，失败返 false；
+    //     -> 写入 token_to_store，追加块号到 gpu_block_table，返 true。
+    //
+    //   Case 2a：尾块未满，但 tail_blk.ref_count > 1 || tail_blk.is_cached（共享或已缓存）
+    //     -> 触发 Copy-on-Write！
+    //     -> 申请 dst_id = allocate_gpu_block(current_step)，失败返 false（不改旧块）；
+    //     -> 拷贝 tail_blk.token_ids 到 dst_blk 并追加 token_to_store；
+    //     -> cow_ops.push_back(CopyOnWriteOp{tail_id, dst_id})；
+    //     -> req.gpu_block_table.back() = dst_id;
+    //     -> free_gpu_block(tail_id); 返回 true。
+    //
+    //   Case 2b：尾块未满且独享未缓存（ref_count == 1 && !is_cached）
+    //     -> 原地 tail_blk.token_ids.push_back(token_to_store);
+    //     -> 更新 tail_blk.last_access_step = current_step; 返回 true。
+    // =========================================================================
+    (void)req;
+    (void)token_to_store;
+    (void)cow_ops;
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 1.3): implement BlockManager::allocate_decode_slot");
 }
 
 bool BlockManager::append_token_slot(SequenceRequest& req,
@@ -203,26 +192,27 @@ bool BlockManager::append_token_slot(SequenceRequest& req,
 void BlockManager::fork_blocks(const SequenceRequest& src,
                                SequenceRequest& dst,
                                std::uint64_t current_step) {
-    if (!dst.gpu_block_table.empty() || !dst.cpu_block_table.empty()) {
-        throw std::logic_error("Target sequence for fork_blocks must have empty block tables");
-    }
-    dst.gpu_block_table.reserve(src.gpu_block_table.size());
-    for (const BlockId id : src.gpu_block_table) {
-        incref_gpu_block(id, current_step);
-        dst.gpu_block_table.push_back(id);
-    }
+    // =========================================================================
+    // TODO(Lab 1.3): 零拷贝 Fork 块表（享元模式，供 Parallel Sampling / Beam Search）
+    //
+    // 步骤：
+    //   1. 若 !dst.gpu_block_table.empty() || !dst.cpu_block_table.empty()，抛 std::logic_error。
+    //   2. 遍历 src.gpu_block_table 中的每个 id：
+    //      - incref_gpu_block(id, current_step)
+    //      - dst.gpu_block_table.push_back(id)
+    // =========================================================================
+    (void)src;
+    (void)dst;
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 1.3): implement BlockManager::fork_blocks");
 }
 
 void BlockManager::free_sequence(SequenceRequest& req) {
-    for (const BlockId id : req.gpu_block_table) {
-        free_gpu_block(id);
-    }
-    req.gpu_block_table.clear();
-
-    for (const BlockId id : req.cpu_block_table) {
-        free_cpu_block(id);
-    }
-    req.cpu_block_table.clear();
+    // =========================================================================
+    // TODO(Lab 1.2): 释放一条序列持有的全部 GPU 与 CPU 物理块并清空块表
+    // =========================================================================
+    (void)req;
+    throw std::runtime_error("TODO(Lab 1.2): implement BlockManager::free_sequence");
 }
 
 BlockId BlockManager::allocate_cpu_block(std::uint64_t current_step) {
@@ -256,55 +246,40 @@ void BlockManager::free_cpu_block(BlockId block_id) {
 bool BlockManager::swap_out(SequenceRequest& req,
                             std::vector<SwapMapping>& mappings,
                             std::uint64_t current_step) {
-    const std::int32_t needed = static_cast<std::int32_t>(req.gpu_block_table.size());
-    if (needed == 0) {
-        return true;
-    }
-    if (!can_allocate_cpu(needed)) {
-        return false;
-    }
-
-    req.cpu_block_table.reserve(static_cast<std::size_t>(needed));
-    for (const BlockId gpu_id : req.gpu_block_table) {
-        const BlockId cpu_id = allocate_cpu_block(current_step);
-        cpu_blocks_[static_cast<std::size_t>(cpu_id)].token_ids =
-            gpu_blocks_[static_cast<std::size_t>(gpu_id)].token_ids;
-        req.cpu_block_table.push_back(cpu_id);
-        mappings.push_back(SwapMapping{gpu_id, cpu_id});
-    }
-
-    for (const BlockId gpu_id : req.gpu_block_table) {
-        free_gpu_block(gpu_id);
-    }
-    req.gpu_block_table.clear();
-    return true;
+    // =========================================================================
+    // TODO(Lab 1.4): 事务性 GPU -> CPU Swap-Out
+    //
+    // 步骤：
+    //   1. needed = req.gpu_block_table.size()；若为 0 直接返回 true。
+    //   2. 事务检查：若 !can_allocate_cpu(needed)，直接返回 false（不改任何状态）。
+    //   3. 逐块 allocate_cpu_block(current_step)，拷贝 token_ids，
+    //      写入 req.cpu_block_table 和 mappings.push_back(SwapMapping{gpu_id, cpu_id})。
+    //   4. 全部成功后，遍历释放原 req.gpu_block_table 中所有 GPU 块并清空之。
+    //   5. 返回 true。
+    // =========================================================================
+    (void)req;
+    (void)mappings;
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 1.4): implement BlockManager::swap_out");
 }
 
 bool BlockManager::swap_in(SequenceRequest& req,
                            std::vector<SwapMapping>& mappings,
                            std::uint64_t current_step) {
-    const std::int32_t needed = static_cast<std::int32_t>(req.cpu_block_table.size());
-    if (needed == 0) {
-        return true;
-    }
-    if (!can_allocate_gpu(needed)) {
-        return false;
-    }
-
-    req.gpu_block_table.reserve(static_cast<std::size_t>(needed));
-    for (const BlockId cpu_id : req.cpu_block_table) {
-        const BlockId gpu_id = allocate_gpu_block(current_step);
-        gpu_blocks_[static_cast<std::size_t>(gpu_id)].token_ids =
-            cpu_blocks_[static_cast<std::size_t>(cpu_id)].token_ids;
-        req.gpu_block_table.push_back(gpu_id);
-        mappings.push_back(SwapMapping{cpu_id, gpu_id});
-    }
-
-    for (const BlockId cpu_id : req.cpu_block_table) {
-        free_cpu_block(cpu_id);
-    }
-    req.cpu_block_table.clear();
-    return true;
+    // =========================================================================
+    // TODO(Lab 1.4): 事务性 CPU -> GPU Swap-In（GPU 不足时必须保证 CPU 块表完好无损！）
+    //
+    // 步骤与 swap_out 对称：
+    //   1. needed = req.cpu_block_table.size()；若为 0 直接返回 true。
+    //   2. 事务检查：若 !can_allocate_gpu(needed)，直接返回 false。
+    //   3. 逐块 allocate_gpu_block(current_step)，拷贝 token_ids，
+    //      写入 req.gpu_block_table 和 mappings.push_back(SwapMapping{cpu_id, gpu_id})。
+    //   4. 释放原 cpu_block_table 中所有 CPU 块并清空之，返回 true。
+    // =========================================================================
+    (void)req;
+    (void)mappings;
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 1.4): implement BlockManager::swap_in");
 }
 
 const PhysicalBlock& BlockManager::get_gpu_block(BlockId block_id) const {
@@ -318,50 +293,32 @@ const PhysicalBlock& BlockManager::get_cpu_block(BlockId block_id) const {
 }
 
 BlockMemoryStats BlockManager::get_memory_stats() const noexcept {
+    // =========================================================================
+    // TODO(Lab 1.4): 汇总四态内存统计指标（active / shared / cached_evictable / utilization）
+    // 提示：遍历 gpu_blocks_：
+    //   - ref_count > 0  -> ++active_gpu_blocks（若 ref_count > 1 同时 ++shared_gpu_blocks）
+    //   - else if is_cached -> ++cached_evictable_blocks
+    //   - gpu_utilization = active_gpu_blocks / double(num_gpu_blocks_)
+    // =========================================================================
     BlockMemoryStats stats;
     stats.num_gpu_blocks = num_gpu_blocks_;
     stats.num_cpu_blocks = num_cpu_blocks_;
     stats.block_size = block_size_;
     stats.free_gpu_blocks = num_free_gpu_blocks();
     stats.free_cpu_blocks = num_free_cpu_blocks();
-
-    for (const PhysicalBlock& blk : gpu_blocks_) {
-        if (blk.ref_count > 0) {
-            ++stats.active_gpu_blocks;
-            if (blk.ref_count > 1) {
-                ++stats.shared_gpu_blocks;
-            }
-        } else if (blk.is_cached) {
-            ++stats.cached_evictable_blocks;
-        }
-    }
-    stats.gpu_utilization =
-        static_cast<double>(stats.active_gpu_blocks) / static_cast<double>(num_gpu_blocks_);
     return stats;
 }
 
 std::vector<BlockSnapshot> BlockManager::get_block_states_snapshot() const {
-    std::vector<BlockSnapshot> snapshots;
-    snapshots.reserve(static_cast<std::size_t>(num_gpu_blocks_));
-
-    for (const PhysicalBlock& blk : gpu_blocks_) {
-        BlockSnapshot snap;
-        snap.block_id = blk.block_id;
-        snap.ref_count = blk.ref_count;
-        snap.num_tokens = static_cast<std::int32_t>(blk.token_ids.size());
-
-        if (blk.ref_count > 1) {
-            snap.visual_state = BlockVisualState::ALLOCATED_SHARED;
-        } else if (blk.ref_count == 1) {
-            snap.visual_state = BlockVisualState::ALLOCATED_EXCLUSIVE;
-        } else if (blk.is_cached) {
-            snap.visual_state = BlockVisualState::CACHED_EVICTABLE;
-        } else {
-            snap.visual_state = BlockVisualState::FREE;
-        }
-        snapshots.push_back(snap);
-    }
-    return snapshots;
+    // =========================================================================
+    // TODO(Lab 1.4): 生成所有 GPU 物理块的 4 色热力图快照
+    // 映射规则：
+    //   ref_count > 1   -> BlockVisualState::ALLOCATED_SHARED
+    //   ref_count == 1  -> BlockVisualState::ALLOCATED_EXCLUSIVE
+    //   is_cached       -> BlockVisualState::CACHED_EVICTABLE
+    //   else            -> BlockVisualState::FREE
+    // =========================================================================
+    throw std::runtime_error("TODO(Lab 1.4): implement BlockManager::get_block_states_snapshot");
 }
 
 }  // namespace lolaserve

@@ -282,6 +282,44 @@ class AsyncLLMEngine:
             session.add(rec)
             await session.commit()
 
+    def _decode_stream_piece(self, st: _ActiveRequestStream, tok_id: int, is_done: bool) -> str:
+        """TODO(Lab 4.2a): 实现多字节 UTF-8 增量安全流式解码缓冲（防中文 BPE 乱码）。
+
+        步骤（详见 labs/lab4_pybind_and_async_engine.md §1.3 & Task 4.2）：
+          1. st.generated_token_ids.append(tok_id)
+          2. 若 self.runner.runner_type == "pytorch_paged"：
+             - full_text = self.runner.decode(st.generated_token_ids)
+             - 若 is_done 或 not full_text.endswith("\\ufffd")：
+                 截取增量 text_piece = full_text[len(st.emitted_text):]
+                 更新 st.emitted_text = full_text，返回 text_piece
+             - 否则返回 ""（等待下一个 Token 拼齐完整多字节汉字）
+          3. 否则（仿真模式）：直接返回 self.runner.decode_token(tok_id)。
+        """
+        raise NotImplementedError("TODO(Lab 4.2a): implement AsyncLLMEngine._decode_stream_piece")
+
+    async def _run_single_step(self) -> Optional[Dict[str, Any]]:
+        """TODO(Lab 4.2b): 在 self._lock 保护下执行单个异步推理步进并推送 TokenChunk。
+
+        步骤（详见 labs/lab4_pybind_and_async_engine.md §1.2 & Task 4.2）：
+          1. async with self._lock:
+             - 若 not self.scheduler.has_unfinished_requests(): return None
+             - sched_out = self.scheduler.step()
+             - 若 sched_out.is_empty(): await asyncio.sleep(0.01); return None
+             - 使用 await asyncio.to_thread(self.runner.execute_step, sched_out)
+               把前向计算卸载到工作线程，避免阻塞 FastAPI 事件循环！
+             - commit_res = self.scheduler.commit_step_outputs(exec_res.generated_tokens)
+             - 遍历 exec_res.generated_tokens：
+               * 更新 st.generated_tokens、st.accumulated_sim_ms；
+               * 若首次在 prefill_seqs 中出现，记录 first_token_at、cached_prefix_tokens、sim_ttft_ms；
+               * 调用 self._decode_stream_piece(st, tok_id, is_done) 得到安全文本片段；
+               * 若 is_done：计算 tpot_ms、构造 telemetry 字典、pop 出 self._streams、
+                 用 asyncio.create_task(self._persist_finished_request(st, tpot_ms)) 异步落库；
+               * await st.queue.put(TokenChunk(...)) 推送给 SSE 流。
+             - 追加步进历史记录到 self._recent_step_history（保留最近 120 条），
+               返回 self.get_status_payload(last_step_ms=exec_res.step_latency_ms)。
+        """
+        raise NotImplementedError("TODO(Lab 4.2b): implement AsyncLLMEngine._run_single_step")
+
     async def _engine_loop(self) -> None:
         while self._running:
             if not self.scheduler.has_unfinished_requests():
@@ -291,95 +329,9 @@ class AsyncLLMEngine:
                 except asyncio.TimeoutError:
                     continue
 
-            async with self._lock:
-                if not self.scheduler.has_unfinished_requests():
-                    continue
-                sched_out = self.scheduler.step()
-                if sched_out.is_empty():
-                    await asyncio.sleep(0.01)
-                    continue
-
-                # Execute inference step (offloaded cleanly so event loop stays responsive)
-                exec_res = await asyncio.to_thread(self.runner.execute_step, sched_out)
-                commit_res = self.scheduler.commit_step_outputs(exec_res.generated_tokens)
-                finished_set = set(commit_res.finished_request_ids)
-
-                # Update stream telemetry & emit SSE chunks
-                now = time.perf_counter()
-                prefill_map = {s.request_id: s for s in sched_out.prefill_seqs}
-                for req_id, tok_id in exec_res.generated_tokens.items():
-                    st = self._streams.get(req_id)
-                    if st is None:
-                        continue
-                    st.generated_tokens += 1
-                    st.accumulated_sim_ms += exec_res.step_latency_ms
-                    if req_id in prefill_map and st.first_token_at is None:
-                        st.first_token_at = now
-                        st.cached_prefix_tokens = prefill_map[req_id].cached_prefix_tokens
-                        st.sim_ttft_ms = st.accumulated_sim_ms
-
-                    is_done = req_id in finished_set
-                    st.generated_token_ids.append(tok_id)
-                    if self.runner.runner_type == "pytorch_paged":
-                        full_text = self.runner.decode(st.generated_token_ids)
-                        if is_done or not full_text.endswith("\ufffd"):
-                            text_piece = full_text[len(st.emitted_text) :]
-                            st.emitted_text = full_text
-                        else:
-                            text_piece = ""
-                    else:
-                        text_piece = self.runner.decode_token(tok_id)
-                    telemetry: Optional[Dict[str, Any]] = None
-                    if is_done:
-                        decode_steps = max(1, st.generated_tokens - 1)
-                        tpot_ms = (
-                            (st.accumulated_sim_ms - st.sim_ttft_ms) / decode_steps
-                            if st.generated_tokens > 1
-                            else st.sim_ttft_ms
-                        )
-                        telemetry = {
-                            "request_uid": st.request_uid,
-                            "prompt_tokens": st.prompt_tokens,
-                            "cached_prefix_tokens": st.cached_prefix_tokens,
-                            "generated_tokens": st.generated_tokens,
-                            "ttft_ms": round(st.sim_ttft_ms, 2),
-                            "tpot_ms": round(tpot_ms, 2),
-                            "total_latency_ms": round(st.accumulated_sim_ms, 2),
-                        }
-                        self._streams.pop(req_id, None)
-                        asyncio.create_task(self._persist_finished_request(st, tpot_ms))
-
-                    await st.queue.put(
-                        TokenChunk(
-                            request_uid=st.request_uid,
-                            token_id=tok_id,
-                            text=text_piece,
-                            finished=is_done,
-                            telemetry=telemetry,
-                        )
-                    )
-
-                # Record step history & broadcast to live WebSocket dashboard
-                step_tps = (
-                    (exec_res.prefill_tokens_executed + exec_res.decode_tokens_executed)
-                    / max(exec_res.step_latency_ms / 1000.0, 1e-4)
-                )
-                m = self.scheduler.get_metrics()
-                self._recent_step_history.append(
-                    {
-                        "step": m.step_id,
-                        "tps": round(step_tps, 1),
-                        "util": round(m.memory_stats.gpu_utilization * 100.0, 1),
-                        "running": m.running_reqs,
-                        "waiting": m.waiting_reqs,
-                        "hit_rate": round(m.prefix_cache_hit_rate * 100.0, 1),
-                    }
-                )
-                if len(self._recent_step_history) > 120:
-                    self._recent_step_history = self._recent_step_history[-120:]
-                payload = self.get_status_payload(last_step_ms=exec_res.step_latency_ms)
-
-            await self._broadcast_ws(payload)
+            payload = await self._run_single_step()
+            if payload is not None:
+                await self._broadcast_ws(payload)
 
             if self.runner.runner_type == "simulated_roofline" and self.visual_pacing_ms > 0:
                 await asyncio.sleep(self.visual_pacing_ms / 1000.0)

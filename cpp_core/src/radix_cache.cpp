@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 
 namespace lolaserve {
 
@@ -11,124 +12,84 @@ RadixPrefixCache::RadixPrefixCache(BlockManager& block_manager)
 PrefixMatchResult RadixPrefixCache::match_prefix(const std::vector<TokenId>& prompt_tokens,
                                                  std::uint64_t current_step,
                                                  bool leave_last_token_for_prefill) {
-    PrefixMatchResult result;
-    const std::int32_t prompt_len = static_cast<std::int32_t>(prompt_tokens.size());
-    const std::int32_t block_size = block_manager_.block_size();
-    total_queried_tokens_ += static_cast<std::uint64_t>(prompt_len);
-
-    if (prompt_len < block_size) {
-        return result;
-    }
-
-    const std::int32_t max_matchable_tokens =
-        leave_last_token_for_prefill ? (prompt_len - 1) : prompt_len;
-    const std::int32_t max_blocks = max_matchable_tokens / block_size;
-
-    RadixNode* curr = root_.get();
-    std::vector<TokenId> slice(static_cast<std::size_t>(block_size));
-
-    for (std::int32_t blk_idx = 0; blk_idx < max_blocks; ++blk_idx) {
-        const std::int32_t start = blk_idx * block_size;
-        std::copy(prompt_tokens.begin() + start,
-                  prompt_tokens.begin() + start + block_size,
-                  slice.begin());
-
-        auto it = curr->children.find(slice);
-        if (it == curr->children.end()) {
-            break;
-        }
-
-        RadixNode* next = it->second.get();
-        next->last_access_step = current_step;
-        block_manager_.incref_gpu_block(next->block_id, current_step);
-        result.matched_block_ids.push_back(next->block_id);
-        result.matched_tokens += block_size;
-        curr = next;
-    }
-
-    total_hit_tokens_ += static_cast<std::uint64_t>(result.matched_tokens);
-    return result;
+    // =========================================================================
+    // TODO(Lab 2.1): 块粒度最长前缀匹配（复杂度 O(L / B)）
+    //
+    // 步骤（详见 labs/lab2_radix_prefix_cache.md §3 Task 2.1）：
+    //   1. total_queried_tokens_ += prompt_len；若 prompt_len < block_size 直接返回空 result。
+    //   2. 边界规则：
+    //      max_matchable_tokens = leave_last_token_for_prefill ? (prompt_len - 1) : prompt_len;
+    //      max_blocks = max_matchable_tokens / block_size;
+    //   3. 预分配可复用的 slice(block_size)，从 curr = root_.get() 开始逐块查 curr->children：
+    //      - 找不到立刻 break；
+    //      - 找到则刷新 next->last_access_step = current_step；
+    //      - 调 block_manager_.incref_gpu_block(next->block_id, current_step) 锁定物理块；
+    //      - 将 next->block_id 记入 result.matched_block_ids，matched_tokens += block_size；
+    //      - curr = next。
+    //   4. 累加 total_hit_tokens_ += result.matched_tokens，返回 result。
+    // =========================================================================
+    (void)prompt_tokens;
+    (void)current_step;
+    (void)leave_last_token_for_prefill;
+    throw std::runtime_error("TODO(Lab 2.1): implement RadixPrefixCache::match_prefix");
 }
 
 std::int32_t RadixPrefixCache::insert_request_blocks(const SequenceRequest& req,
                                                      std::uint64_t current_step) {
-    const std::int32_t block_size = block_manager_.block_size();
-    RadixNode* curr = root_.get();
-    std::int32_t newly_inserted = 0;
-
-    for (const BlockId bid : req.gpu_block_table) {
-        const PhysicalBlock& blk = block_manager_.get_gpu_block(bid);
-        // Only cache full, immutable blocks.
-        if (static_cast<std::int32_t>(blk.token_ids.size()) != block_size) {
-            break;
-        }
-
-        auto it = curr->children.find(blk.token_ids);
-        if (it != curr->children.end()) {
-            // Canonical cached block already exists in tree; refresh LRU timestamp.
-            it->second->last_access_step = current_step;
-            curr = it->second.get();
-        } else {
-            block_manager_.mark_block_cached(bid, current_step);
-            auto node = std::make_unique<RadixNode>();
-            node->key = blk.token_ids;
-            node->block_id = bid;
-            node->parent = curr;
-            node->last_access_step = current_step;
-
-            RadixNode* raw_ptr = node.get();
-            curr->children.emplace(node->key, std::move(node));
-            curr = raw_ptr;
-            ++num_cached_blocks_;
-            ++newly_inserted;
-        }
-    }
-    return newly_inserted;
+    // =========================================================================
+    // TODO(Lab 2.2): 将请求已填满的物理块路径插入前缀树（含并发重复块去重）
+    //
+    // 步骤：
+    //   1. 从 curr = root_.get() 开始遍历 req.gpu_block_table 中的每个 bid：
+    //   2. 取 blk = block_manager_.get_gpu_block(bid)；
+    //      只缓存满块：若 blk.token_ids.size() != block_size，立刻 break！
+    //   3. 在 curr->children 中查找 blk.token_ids：
+    //      - 已存在：不要覆盖原节点、不要对 bid 设 is_cached！只需刷新原节点的
+    //        last_access_step = current_step 并推进 curr；
+    //      - 不存在：调 block_manager_.mark_block_cached(bid, current_step)，
+    //        创建 std::make_unique<RadixNode>() 填入 key / block_id / parent / last_access_step，
+    //        emplace 进 curr->children，推进 curr，递增 num_cached_blocks_ 与 newly_inserted。
+    //   4. 返回 newly_inserted。
+    // =========================================================================
+    (void)req;
+    (void)current_step;
+    throw std::runtime_error("TODO(Lab 2.2): implement RadixPrefixCache::insert_request_blocks");
 }
 
 void RadixPrefixCache::collect_evictable_leaves(RadixNode* node,
                                                 std::vector<RadixNode*>& leaves) const {
-    if (node == nullptr) {
-        return;
-    }
-    if (node != root_.get() && node->children.empty()) {
-        if (block_manager_.get_gpu_block(node->block_id).ref_count == 0) {
-            leaves.push_back(node);
-        }
-        return;
-    }
-    for (const auto& kv : node->children) {
-        collect_evictable_leaves(kv.second.get(), leaves);
-    }
+    // =========================================================================
+    // TODO(Lab 2.3): DFS 递归收集所有可安全淘汰的冷叶子节点
+    //
+    // 判定条件：
+    //   - node != nullptr
+    //   - 若 node != root_.get() && node->children.empty()：
+    //       检查 block_manager_.get_gpu_block(node->block_id).ref_count == 0，
+    //       满足则 leaves.push_back(node)，然后 return。
+    //   - 否则递归遍历 node->children 中的所有子节点。
+    // =========================================================================
+    (void)node;
+    (void)leaves;
+    throw std::runtime_error("TODO(Lab 2.3): implement RadixPrefixCache::collect_evictable_leaves");
 }
 
 std::int32_t RadixPrefixCache::evict(std::int32_t num_blocks_needed) {
-    std::int32_t evicted = 0;
-    while (evicted < num_blocks_needed) {
-        std::vector<RadixNode*> candidates;
-        collect_evictable_leaves(root_.get(), candidates);
-        if (candidates.empty()) {
-            break;
-        }
-
-        // Pick Least Recently Used (minimum last_access_step) leaf node.
-        RadixNode* victim = candidates.front();
-        for (RadixNode* cand : candidates) {
-            if (cand->last_access_step < victim->last_access_step) {
-                victim = cand;
-            }
-        }
-
-        const BlockId victim_bid = victim->block_id;
-        RadixNode* parent = victim->parent;
-        const std::vector<TokenId> victim_key = victim->key;
-
-        block_manager_.release_cached_block(victim_bid);
-        parent->children.erase(victim_key);
-        --num_cached_blocks_;
-        ++evicted;
-    }
-    return evicted;
+    // =========================================================================
+    // TODO(Lab 2.3): 安全叶子 LRU 淘汰（支持父节点自动级联回收）
+    //
+    // 步骤：
+    //   1. while (evicted < num_blocks_needed)：
+    //      - 收集 candidates；若为空则 break。
+    //      - 在 candidates 中找出 last_access_step 最小的 victim。
+    //      - ⚠️ 防 UAF 关键：先按值拷贝出 victim_bid、parent、victim_key！
+    //      - 调 block_manager_.release_cached_block(victim_bid) 归还物理块。
+    //      - 调 parent->children.erase(victim_key) 释放树节点（父节点变叶子后
+    //        会在下一轮循环中被自然级联淘汰）。
+    //      - --num_cached_blocks_; ++evicted;
+    //   2. 返回实际淘汰块数 evicted。
+    // =========================================================================
+    (void)num_blocks_needed;
+    throw std::runtime_error("TODO(Lab 2.3): implement RadixPrefixCache::evict");
 }
 
 }  // namespace lolaserve

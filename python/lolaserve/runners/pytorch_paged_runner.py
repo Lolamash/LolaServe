@@ -110,33 +110,32 @@ class PyTorchPagedRunner(IModelRunner):
         return str(self.tokenizer.decode(token_ids, skip_special_tokens=True))
 
     def _gather_past_kv(self, block_table: List[int], num_computed: int) -> Any:
-        from transformers.cache_utils import DynamicCache
+        """TODO(Lab 5.2): 从 6 维物理块池 gpu_kv_cache 中按块表聚拢历史 KV 构造 DynamicCache。
 
-        cache = DynamicCache()
-        if num_computed <= 0:
-            return cache
-
-        torch = self.torch
-        num_blocks = (num_computed + self.block_size - 1) // self.block_size
-        used_blocks = block_table[:num_blocks]
-        # Gather: [num_blocks, num_layers, 2, num_kv_heads, block_size, head_dim]
-        gathered = self.gpu_kv_cache[used_blocks]
-        for layer_idx in range(self.num_layers):
-            # -> [1, num_kv_heads, num_blocks * block_size, head_dim]
-            k = gathered[:, layer_idx, 0].permute(1, 0, 2, 3).reshape(1, self.num_kv_heads, -1, self.head_dim)
-            v = gathered[:, layer_idx, 1].permute(1, 0, 2, 3).reshape(1, self.num_kv_heads, -1, self.head_dim)
-            cache.update(k[:, :, :num_computed, :].contiguous(), v[:, :, :num_computed, :].contiguous(), layer_idx)
-        return cache
+        提示（详见 labs/lab5_gpu_paged_runner.md §1.2 & Task 5.2）：
+          1. 创建 cache = DynamicCache()；若 num_computed <= 0 直接返回空 cache。
+          2. 计算需读取的块数 num_blocks = ceil(num_computed / self.block_size)，
+             切片 used_blocks = block_table[:num_blocks]。
+          3. gathered = self.gpu_kv_cache[used_blocks]
+             形状: [num_blocks, num_layers, 2, num_kv_heads, block_size, head_dim]
+          4. 遍历每一层 layer_idx：
+             - k = gathered[:, layer_idx, 0].permute(1, 0, 2, 3).reshape(1, self.num_kv_heads, -1, self.head_dim)
+             - v 同理（dim2 索引为 1）
+             - 截断有效长度 [:, :, :num_computed, :].contiguous() 后调 cache.update(k, v, layer_idx)
+          5. 返回 cache。
+        """
+        raise NotImplementedError("TODO(Lab 5.2): implement PyTorchPagedRunner._gather_past_kv")
 
     @staticmethod
     def _extract_layer_kv(past_key_values: Any, layer_idx: int) -> tuple[Any, Any]:
-        """Support transformers 5.x (layers[i].keys/values), 4.x (key_cache/value_cache), and legacy tuples."""
-        if hasattr(past_key_values, "layers"):
-            layer = past_key_values.layers[layer_idx]
-            return layer.keys, layer.values
-        if hasattr(past_key_values, "key_cache") and hasattr(past_key_values, "value_cache"):
-            return past_key_values.key_cache[layer_idx], past_key_values.value_cache[layer_idx]
-        return past_key_values[layer_idx]
+        """TODO(Lab 5.1): 兼容提取 HuggingFace DynamicCache 指定层的 (key, value) 张量。
+
+        兼容三种格式：
+          - transformers 5.x: past_key_values.layers[layer_idx].keys / .values
+          - transformers 4.x: past_key_values.key_cache[layer_idx] / .value_cache[layer_idx]
+          - 早期元组格式:     past_key_values[layer_idx]
+        """
+        raise NotImplementedError("TODO(Lab 5.1): implement PyTorchPagedRunner._extract_layer_kv")
 
     def _scatter_new_kv(
         self,
@@ -145,56 +144,38 @@ class PyTorchPagedRunner(IModelRunner):
         start_pos: int,
         num_new_tokens: int,
     ) -> None:
-        for layer_idx in range(self.num_layers):
-            layer_k, layer_v = self._extract_layer_kv(past_key_values, layer_idx)
-            new_k = layer_k[0, :, start_pos : start_pos + num_new_tokens, :]
-            new_v = layer_v[0, :, start_pos : start_pos + num_new_tokens, :]
-            for offset in range(num_new_tokens):
-                pos = start_pos + offset
-                blk_id = block_table[pos // self.block_size]
-                slot = pos % self.block_size
-                self.gpu_kv_cache[blk_id, layer_idx, 0, :, slot, :].copy_(new_k[:, offset, :])
-                self.gpu_kv_cache[blk_id, layer_idx, 1, :, slot, :].copy_(new_v[:, offset, :])
+        """TODO(Lab 5.3): 将模型新算出的 KV 切片写回离散物理块池 gpu_kv_cache。
+
+        提示：
+          遍历每层 layer_idx：
+            1. layer_k, layer_v = self._extract_layer_kv(past_key_values, layer_idx)
+            2. 切片出新区间 [0, :, start_pos : start_pos + num_new_tokens, :]
+            3. 遍历 offset in range(num_new_tokens)：
+               pos = start_pos + offset
+               blk_id = block_table[pos // self.block_size]
+               slot   = pos % self.block_size
+               用 .copy_() 写入 self.gpu_kv_cache[blk_id, layer_idx, 0/1, :, slot, :]
+        """
+        raise NotImplementedError("TODO(Lab 5.3): implement PyTorchPagedRunner._scatter_new_kv")
 
     def execute_step(self, schedule_output: Any) -> StepExecutionResult:
-        torch = self.torch
-        t0 = time.perf_counter()
+        """TODO(Lab 5.4): 按 C++ 调度指令执行单步真实 GPU 分页推理。
 
-        with torch.inference_mode():
-            # 1. Execute Copy-on-Write & Swap instructions emitted by C++ BlockManager
-            for op in schedule_output.cow_ops:
-                self.gpu_kv_cache[op.dst_block_id].copy_(self.gpu_kv_cache[op.src_block_id])
-            for m in schedule_output.blocks_to_swap_out:
-                self.cpu_kv_cache[m.dst_block_id].copy_(self.gpu_kv_cache[m.src_block_id], non_blocking=True)
-            for m in schedule_output.blocks_to_swap_in:
-                self.gpu_kv_cache[m.dst_block_id].copy_(self.cpu_kv_cache[m.src_block_id], non_blocking=True)
-
-            generated: Dict[int, int] = {}
-            all_seqs = list(schedule_output.prefill_seqs) + list(schedule_output.decode_seqs)
-
-            for seq in all_seqs:
-                past_kv = self._gather_past_kv(seq.block_table, seq.num_computed_tokens)
-                input_ids = torch.tensor([seq.input_tokens], dtype=torch.long, device=self.device)
-                outputs = self.model(input_ids=input_ids, past_key_values=past_kv, use_cache=True)
-                self._scatter_new_kv(
-                    outputs.past_key_values,
-                    seq.block_table,
-                    start_pos=seq.num_computed_tokens,
-                    num_new_tokens=len(seq.input_tokens),
-                )
-                next_token = int(torch.argmax(outputs.logits[0, -1, :]).item())
-                generated[seq.request_id] = next_token
-
-            if self.device.type == "cuda":
-                torch.cuda.synchronize()
-
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return StepExecutionResult(
-            generated_tokens=generated,
-            step_latency_ms=latency_ms,
-            prefill_tokens_executed=sum(s.num_tokens_to_compute for s in schedule_output.prefill_seqs),
-            decode_tokens_executed=len(schedule_output.decode_seqs),
-        )
+        步骤（详见 labs/lab5_gpu_paged_runner.md §1.2 & Task 5.4）：
+          1. 记录起始时间 t0 = time.perf_counter()，进入 with self.torch.inference_mode():
+          2. 按顺序执行控制面下发的物理块拷贝指令：
+             - cow_ops: gpu[dst].copy_(gpu[src])
+             - blocks_to_swap_out: cpu[dst].copy_(gpu[src], non_blocking=True)
+             - blocks_to_swap_in:  gpu[dst].copy_(cpu[src], non_blocking=True)
+          3. 遍历 all_seqs = list(prefill_seqs) + list(decode_seqs)：
+             - Gather: past_kv = self._gather_past_kv(seq.block_table, seq.num_computed_tokens)
+             - Forward: outputs = self.model(input_ids=..., past_key_values=past_kv, use_cache=True)
+             - Scatter: self._scatter_new_kv(outputs.past_key_values, seq.block_table, ...)
+             - 贪心采样: next_token = int(torch.argmax(outputs.logits[0, -1, :]).item())
+          4. 若 self.device.type == "cuda"，调用 self.torch.cuda.synchronize() 后再计算 latency_ms！
+          5. 返回 StepExecutionResult。
+        """
+        raise NotImplementedError("TODO(Lab 5.4): implement PyTorchPagedRunner.execute_step")
 
     def get_hardware_info(self) -> Dict[str, Any]:
         from pathlib import Path
